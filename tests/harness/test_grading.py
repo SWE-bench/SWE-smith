@@ -4,6 +4,7 @@ from swebench.harness.constants import (
     KEY_INSTANCE_ID,
     KEY_MODEL,
     KEY_PREDICTION,
+    ResolvedStatus,
     TestStatus,
 )
 from swesmith.harness import grading
@@ -109,6 +110,17 @@ def test_get_eval_tests_report_basic():
     assert report["FAIL_TO_FAIL"]["failure"] == []
     assert report["PASS_TO_FAIL"]["success"] == []
     assert report["PASS_TO_FAIL"]["failure"] == ["test5"]
+
+
+def test_skipped_required_tests_prevent_resolution():
+    gold = {"FAIL_TO_PASS": ["fix"], "PASS_TO_PASS": ["keep"]}
+    statuses = {"fix": TestStatus.SKIPPED.value, "keep": TestStatus.SKIPPED.value}
+
+    report = grading.get_eval_tests_report(statuses, gold)
+
+    assert report["FAIL_TO_PASS"]["failure"] == ["fix"]
+    assert report["PASS_TO_PASS"]["failure"] == ["keep"]
+    assert grading.get_resolution_status(report) == ResolvedStatus.NO.value
 
 
 def test_eval_tests_report_passed_and_failed():

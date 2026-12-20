@@ -103,6 +103,7 @@ def test_failed(case: str, sm: dict[str, str]) -> bool:
     return case not in sm or sm[case] in [
         TestStatus.FAILED.value,
         TestStatus.ERROR.value,
+        TestStatus.SKIPPED.value,
     ]
 
 
