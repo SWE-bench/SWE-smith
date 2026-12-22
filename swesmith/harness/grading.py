@@ -24,12 +24,12 @@ def read_test_output(filename: str):
         return None, False
     if TESTS_TIMEOUT in content:
         return None, False
-    if TEST_OUTPUT_START not in content or TEST_OUTPUT_END not in content:
-        return content, False
     start_sep = f"+ : '{TEST_OUTPUT_START}'"
     end_sep = f"+ : '{TEST_OUTPUT_END}'"
     start_idx = content.find(start_sep)
     end_idx = content.find(end_sep)
+    if start_idx == -1 or end_idx == -1:
+        return content, False
     if start_idx > end_idx:
         raise ValueError(
             "Invalid test output - Start and end markers are not in correct order"

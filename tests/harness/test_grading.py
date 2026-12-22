@@ -1,11 +1,13 @@
 import json
 
+import pytest
 from swebench.harness.constants import (
     KEY_INSTANCE_ID,
     KEY_MODEL,
     KEY_PREDICTION,
     TestStatus,
 )
+from swesmith.constants import TEST_OUTPUT_END, TEST_OUTPUT_START
 from swesmith.harness import grading
 
 
@@ -48,6 +50,22 @@ pandas/tests/indexing/test_datetime.py::TestDatetimeIndex::test_getitem_pyarrow_
 (26 durations < 0.005s hidden.  Use -vv to show these durations.)
 ============================== 11 passed in 0.10s ==============================\n"""
     assert test_output == expected
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        (TEST_OUTPUT_START, TEST_OUTPUT_END),
+        (TEST_OUTPUT_START, f"+ : '{TEST_OUTPUT_END}'"),
+        (f"+ : '{TEST_OUTPUT_START}'", TEST_OUTPUT_END),
+    ],
+)
+def test_read_test_output_requires_both_traced_markers(tmp_path, start, end):
+    path = tmp_path / "test_output.txt"
+    content = f"{start}\ntest_example PASSED\n{end}\n"
+    path.write_text(content)
+
+    assert grading.read_test_output(path) == (content, False)
 
 
 def test_get_eval_report(task_instance_path, logs_run_evaluation):
