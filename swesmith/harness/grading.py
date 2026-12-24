@@ -74,7 +74,7 @@ def get_valid_report(
         ):
             report[PASS_TO_PASS].append(test_case)
         elif (
-            pregold_sm[test_case] == TestStatus.FAILED.value
+            pregold_sm[test_case] in (TestStatus.FAILED.value, TestStatus.ERROR.value)
             and postgold_sm[test_case] == TestStatus.PASSED.value
         ):
             report[FAIL_TO_PASS].append(test_case)

@@ -6,6 +6,7 @@ from swebench.harness.constants import (
     KEY_PREDICTION,
     TestStatus,
 )
+from swesmith.constants import TEST_OUTPUT_END, TEST_OUTPUT_START
 from swesmith.harness import grading
 
 
@@ -78,6 +79,24 @@ def test_get_valid_report(logs_run_validation):
     with open(logs_run_validation / "report.json") as f:
         expected = json.load(f)
     assert report == expected
+
+
+def test_get_valid_report_counts_recovered_setup_errors(tmp_path):
+    def write_log(name, results):
+        path = tmp_path / name
+        path.write_text(
+            f"+ : '{TEST_OUTPUT_START}'\n{results}\n+ : '{TEST_OUTPUT_END}'\n"
+        )
+        return path
+
+    before = write_log("before.txt", "test_setup ERROR\ntest_skipped SKIPPED")
+    after = write_log(
+        "after.txt", "test_setup PASSED\ntest_skipped PASSED\ntest_new PASSED"
+    )
+    report = grading.get_valid_report(
+        before, after, {"repo": "pandas-dev__pandas.95280573"}
+    )
+    assert report["FAIL_TO_PASS"] == ["test_setup"]
 
 
 def test_get_eval_tests_report_basic():
