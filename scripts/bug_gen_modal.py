@@ -1812,6 +1812,7 @@ def gather_remote(
             "-m",
             "swesmith.harness.gather",
             str(Path("logs/run_validation") / repo_id),
+            "--baseline_first",
             "-v",
             "-d",
         ]
