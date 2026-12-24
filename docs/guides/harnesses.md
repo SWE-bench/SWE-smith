@@ -47,6 +47,11 @@ For each task instance, the validation harness produces a `logs/run_validation/<
 python -m swesmith.harness.gather logs/run_validation/<run_id>
 ```
 
+The default reads reports from `swesmith.harness.valid`, which compares the buggy run to the baseline.
+When gathering reports from `scripts/bug_gen_modal.py` manually, add `--baseline_first`.
+That validator compares the baseline to the buggy run, so its `PASS_TO_FAIL` tests become
+`FAIL_TO_PASS` in the dataset. The Modal gather command already passes the flag.
+
 Task instances with 1+ `FAIL_TO_PASS` test cases and 1+ `PASS_TO_PASS` test cases are considered valid.
 
 This script performs two actions:

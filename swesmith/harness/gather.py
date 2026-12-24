@@ -8,7 +8,7 @@ that can be run with SWE-agent. Each instances is of the form:
     "patch":
     "test_patch":
     "problem_statement":
-    "PASS_TO_FAIL":
+    "FAIL_TO_PASS":
     "PASS_TO_PASS":
     "version":
 }
@@ -141,6 +141,7 @@ def _main(
     debug_subprocess: bool = False,
     override_branch: bool = False,
     repush_image: bool = False,
+    baseline_first: bool = False,
     verbose: bool = False,
 ):
     """
@@ -148,6 +149,7 @@ def _main(
 
     Args:
         validation_logs_path: Path to the validation logs
+        baseline_first: Whether the validator compared the baseline to the buggy run.
         debug_subprocess: Whether to output subprocess output
     """
     if not debug_subprocess:
@@ -241,6 +243,7 @@ def _main(
                 debug_subprocess=debug_subprocess,
                 verbose=verbose,
                 cache_dir=path_to_cache,
+                baseline_first=baseline_first,
             )
 
             results = list(
@@ -283,6 +286,8 @@ def process_instance(
     debug_subprocess: bool,
     verbose: bool,
     cache_dir: str | None = None,
+    *,
+    baseline_first: bool = False,
 ) -> tuple[list[dict], set[str], dict]:
     """
     Process a single task instance.
@@ -325,12 +330,14 @@ def process_instance(
 
     with open(path_results) as f:
         results = json.load(f)
-    if PASS_TO_FAIL not in results or PASS_TO_PASS not in results:
+    # valid compares the buggy run to the baseline. Modal compares them in reverse.
+    broken_tests = PASS_TO_FAIL if baseline_first else FAIL_TO_PASS
+    if broken_tests not in results or PASS_TO_PASS not in results:
         if verbose:
             print(f"[SKIP] {subfolder}: No validatable bugs")
         return [], set(), {"new_tasks": 0, "skipped": 1}
 
-    n_f2p = len(results[PASS_TO_FAIL])
+    n_f2p = len(results[broken_tests])
     n_p2p = len(results[PASS_TO_PASS])
     pr_exception = ".pr_" in subfolder and n_p2p == 0 and n_f2p > 0
     if not pr_exception and (KEY_TIMED_OUT in results or n_f2p == 0 or n_p2p == 0):
@@ -343,9 +350,7 @@ def process_instance(
     task_instance = {
         KEY_INSTANCE_ID: subfolder,
         KEY_PATCH: patch_content,
-        FAIL_TO_PASS: results[
-            PASS_TO_FAIL
-        ],  # Flip PASS_TO_FAIL to FAIL_TO_PASS following SWE-bench naming convention
+        FAIL_TO_PASS: results[broken_tests],
         PASS_TO_PASS: results[PASS_TO_PASS],
     }
     rp = registry.get_from_inst(task_instance)
@@ -618,6 +623,11 @@ if __name__ == "__main__":
         "--repush_image",
         action="store_true",
         help="Rebuild and push Docker image for repos (such that latest branches are included)",
+    )
+    parser.add_argument(
+        "--baseline_first",
+        action="store_true",
+        help="Read reports comparing the baseline to the buggy run (scripts/bug_gen_modal.py)",
     )
     args = parser.parse_args()
 
