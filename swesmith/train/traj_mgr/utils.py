@@ -52,7 +52,7 @@ def transform_traj_backticks(traj: dict) -> dict:
         role = message["role"] if message["role"] != "tool" else "user"
         if message["role"] == "assistant":
             content = f"{message['thought']}\n\n```\n{message['action']}\n```"
-        elif message["role"] == "system":
+        elif message["role"] == "system" or isinstance(message["content"], str):
             content = message["content"]
         else:
             assert len(message["content"]) == 1
