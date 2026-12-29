@@ -92,14 +92,25 @@ class PythonProfile(RepoProfile):
 
     def log_parser(self, log: str) -> dict[str, str]:
         """Parser for test logs generated with PyTest framework"""
-        test_status_map = {}
-        for line in log.split("\n"):
-            for status in TestStatus:
-                is_match = re.match(rf"^(\S+)(\s+){status.value}", line)
-                if is_match:
-                    test_status_map[is_match.group(1)] = status.value
-                    continue
-        return test_status_map
+        statuses = "|".join(status.value for status in TestStatus)
+        # Only the first '[' can start a scan for a parameter ID containing spaces.
+        node = r"(\S+|[^\s\[]+\[.*?\])"
+        result = re.compile(rf"{node}\s+({statuses})")
+        skipped = re.compile(rf"{node}\s+(SKIPPED|XFAIL)\s+\(")
+        progress = r"\[ *\d+(?:%|/\d+)\]"
+        duration = r"\d+(?:\.\d+)?[um]?s|\d+m \d+s|\d+h \d+m"
+        suffix = re.compile(rf"\s(?:{progress}|{duration})$")
+
+        results = {}
+        for line in log.splitlines():
+            line = suffix.sub("", line.rstrip()).rstrip()
+            # Only skips and expected failures can have a parenthesized reason.
+            match = (
+                skipped.match(line) if line.endswith(")") else result.fullmatch(line)
+            )
+            if match:
+                results[match[1]] = match[2]
+        return results
 
     @property
     def _env_yml(self) -> Path:
