@@ -2,6 +2,7 @@ import pytest
 from swesmith.constants import ENV_NAME
 from unittest.mock import patch, MagicMock, mock_open
 from pathlib import Path
+from time import process_time
 
 # Mock docker import
 with patch("docker.from_env", return_value=MagicMock()):
@@ -67,6 +68,104 @@ test_file3.py SKIPPED
     assert result["test_file3.py"] == "SKIPPED"
 
 
+def test_python_profile_log_parser_preserves_parameter_ids():
+    log = """
+test_parse.py::test_value[bad input] FAILED                             [ 33%]
+test_parse.py::test_value[input FAILED validation] PASSED               [ 66%]
+test_parse.py::test_value[[1, 2]] SKIPPED (unsupported)                 [100%]
+test_parse.py::test_value[[x] FAILED [y]] PASSED                        [1/2]
+test_parse.py::test_value[[x] SKIPPED (y)] PASSED                       290.2us
+test_parse.py::test_value[raw ] XFAIL (] PASSED                          [100%]
+FAILED test_parse.py::test_value[bad input] - AssertionError
+"""
+
+    assert PythonProfile().log_parser(log) == {
+        "test_parse.py::test_value[bad input]": "FAILED",
+        "test_parse.py::test_value[input FAILED validation]": "PASSED",
+        "test_parse.py::test_value[[1, 2]]": "SKIPPED",
+        "test_parse.py::test_value[[x] FAILED [y]]": "PASSED",
+        "test_parse.py::test_value[[x] SKIPPED (y)]": "PASSED",
+        "test_parse.py::test_value[raw ] XFAIL (]": "PASSED",
+    }
+
+
+def test_python_profile_log_parser_ignores_statuses_in_reasons():
+    log = """
+test_a.py::test_s[p] SKIPPED (see [123] FAILED on py310) [  9%]
+test_a.py::test_x[p] XFAIL (bug [456] PASSED on py311) [ 27%]
+test_a.py::test_x[a b] XFAIL (issue [789] ERROR in ci)
+test_a.py::test_s[a b] SKIPPED (see [123] SKIPPED (nested)) [4/4]
+tests/[1]/test_a.py::test_x XFAIL (see [123] SKIPPED (nested))
+test_a.py::test_z[a] SKIPPED (unexpected ] XFAIL (nested))
+"""
+
+    assert PythonProfile().log_parser(log) == {
+        "test_a.py::test_s[p]": "SKIPPED",
+        "test_a.py::test_x[p]": "XFAIL",
+        "test_a.py::test_x[a b]": "XFAIL",
+        "test_a.py::test_s[a b]": "SKIPPED",
+        "tests/[1]/test_a.py::test_x": "XFAIL",
+        "test_a.py::test_z[a]": "SKIPPED",
+    }
+
+
+def test_python_profile_log_parser_wrapped_reasons():
+    log = """
+test_a.py::test_skip SKIPPED (this platform does not support the
+required feature)                                                       [ 50%]
+test_a.py::test_x[two words] XFAIL (waiting for an upstream fix
+before trying again)                                                    [100%]
+test_a.py::test_y[raw ] XFAIL (] SKIPPED (see [123] XFAIL (nested)
+on this platform)
+"""
+
+    assert PythonProfile().log_parser(log) == {
+        "test_a.py::test_skip": "SKIPPED",
+        "test_a.py::test_x[two words]": "XFAIL",
+        "test_a.py::test_y[raw ] XFAIL (]": "SKIPPED",
+    }
+
+
+def test_python_profile_log_parser_reasons_in_parameter_ids():
+    log = """
+test_a.py::test_x[input [x] XFAIL (case)] SKIPPED (not supported) [100%]
+test_a.py::test_y[a SKIPPED (b)] XFAIL (known issue)
+test_a.py::test_z[a] XFAIL (b)] SKIPPED (see [123] XFAIL (nested))
+test_a.py::test_u[raw ] XFAIL (] SKIPPED (not supported)
+"""
+
+    assert PythonProfile().log_parser(log) == {
+        "test_a.py::test_x[input [x] XFAIL (case)]": "SKIPPED",
+        "test_a.py::test_y[a SKIPPED (b)]": "XFAIL",
+        "test_a.py::test_z[a] XFAIL (b)]": "SKIPPED",
+        "test_a.py::test_u[raw ] XFAIL (]": "SKIPPED",
+    }
+
+
+def test_python_profile_log_parser_setup_and_teardown_errors():
+    log = """
+test_a.py::test_setup[a b] ERROR [ 50%]
+test_a.py::test_teardown[c d] PASSED [100%]
+test_a.py::test_teardown[c d] ERROR [100%]
+"""
+
+    assert PythonProfile().log_parser(log) == {
+        "test_a.py::test_setup[a b]": "ERROR",
+        "test_a.py::test_teardown[c d]": "ERROR",
+    }
+
+
+def test_python_profile_log_parser_long_bracketed_output():
+    log = "result=" + str([[i] for i in range(20_000)]).replace(" ", "") + " mismatch"
+    log += "\ntest_a.py::test_b" + "[x]" * 20_000 + " notastatus"
+    node = "test_a.py::test_c[" + "[x] XFAIL (case) " * 20_000 + "]"
+    log += f"\n{node} SKIPPED (unsupported)"
+    start = process_time()
+    assert PythonProfile().log_parser(log) == {node: "SKIPPED"}
+    # A generous CPU limit catches quadratic backtracking without timing CI load.
+    assert process_time() - start < 1
+
+
 def test_python_profile_log_parser_no_matches():
     """Test PythonProfile.log_parser with no matching lines"""
     profile = PythonProfile()
@@ -74,6 +173,13 @@ def test_python_profile_log_parser_no_matches():
     log = """
 Some random text
 No test results here
+data[0] processing [retry] ERROR occurred
+self.items[idx] = arr[j] FAILED validation
+worker[0] [status] PASSED check
+test_a.py::test_x[input [x] XFAIL (case)]
+PASSED test_a.py::test_value[bad input] [ 50%]
+SKIPPED [1] test_a.py:10: reason
+[gw0] PASSED test_a.py::test_value
 """
 
     result = profile.log_parser(log)
@@ -282,6 +388,10 @@ def test_python_profile_log_parser_with_real_pytest_output(test_output_pytest):
             "PASSED",
         ),
         ("tests/test_models.py::TestGetOrCreate::test_currency_field_lookup", "PASSED"),
+        (
+            "tests/test_models.py::test_can_instantiate_money_field_default_as[string with currency]",
+            "PASSED",
+        ),
         ("tests/test_money.py::test_get_current_locale[sv-se-sv_SE]", "PASSED"),
     ]
 
@@ -307,7 +417,7 @@ def test_python_profile_log_parser_with_real_pytest_output(test_output_pytest):
 
     assert "PASSED" in status_counts, "No PASSED tests found"
     assert "FAILED" in status_counts, "No FAILED tests found"
-    assert status_counts["PASSED"] == 377, (
+    assert status_counts["PASSED"] == 420, (
         f"Expected many PASSED tests, got {status_counts['PASSED']}"
     )
     assert status_counts["FAILED"] == 9, (

@@ -15,6 +15,30 @@ from swesmith.profiles.base import RepoProfile, registry
 from swesmith.profiles.utils import INSTALL_BAZEL, INSTALL_CMAKE
 
 
+def _strip_pytest_reason(line: str) -> str:
+    # Pair parentheses so "XFAIL (case)" in an ID or a nested reason cannot
+    # be mistaken for the reason that ends the line.
+    end = len(line)
+    openings = []
+    for token in re.finditer(r"\s(SKIPPED|XFAIL)\s+\(|[()]", line):
+        if token[0] != ")":
+            openings.append(token.end(1) if token[1] else None)
+        elif openings:
+            start = openings.pop()
+            if start is not None and token.end() == len(line):
+                end = start
+
+    # With -vv the outer reason can wrap. Walk the remaining candidates
+    # back to the closing ']' of the ID, checking each span only once.
+    for start in reversed(openings):
+        if start is None:
+            continue
+        if line.count("]", start, end) > line.count("[", start, end):
+            break
+        end = start
+    return line[:end]
+
+
 @dataclass
 class PythonProfile(RepoProfile):
     """
@@ -40,8 +64,11 @@ class PythonProfile(RepoProfile):
         assert FAIL_TO_PASS in instance and PASS_TO_PASS in instance, (
             f"Instance {instance[KEY_INSTANCE_ID]} missing required keys {FAIL_TO_PASS} or {PASS_TO_PASS}"
         )
-        _helper = lambda tests: sorted(list(set([x.split("::", 1)[0] for x in tests])))
-        return _helper(instance[FAIL_TO_PASS]), _helper(instance[PASS_TO_PASS])
+
+        def paths(tests):
+            return sorted({test.split("::", 1)[0] for test in tests})
+
+        return paths(instance[FAIL_TO_PASS]), paths(instance[PASS_TO_PASS])
 
     def build_image(self):
         BASE_IMAGE_KEY = f"{ORG_NAME_DH}/swesmith.x86_64"
@@ -92,14 +119,22 @@ class PythonProfile(RepoProfile):
 
     def log_parser(self, log: str) -> dict[str, str]:
         """Parser for test logs generated with PyTest framework"""
-        test_status_map = {}
-        for line in log.split("\n"):
-            for status in TestStatus:
-                is_match = re.match(rf"^(\S+)(\s+){status.value}", line)
-                if is_match:
-                    test_status_map[is_match.group(1)] = status.value
-                    continue
-        return test_status_map
+        statuses = "|".join(status.value for status in TestStatus)
+        # Only the first '[' can start a scan for a parameter ID containing spaces.
+        node = r"(\S+|[^\s\[]+\[.*\])"
+        result = re.compile(rf"{node}\s+({statuses})")
+        progress = r"\[ *\d+(?:%|/\d+)\]"
+        duration = r"\d+(?:\.\d+)?[um]?s|\d+m \d+s|\d+h \d+m"
+        suffix = re.compile(rf"\s(?:{progress}|{duration})$")
+
+        results = {}
+        for line in log.splitlines():
+            line = suffix.sub("", line.rstrip()).rstrip()
+            if "SKIPPED" in line or "XFAIL" in line:
+                line = _strip_pytest_reason(line)
+            if match := result.fullmatch(line):
+                results[match[1]] = match[2]
+        return results
 
     @property
     def _env_yml(self) -> Path:
@@ -558,11 +593,10 @@ class MidoA0158ff9(PythonProfile):
 
     def get_test_files(self, instance: dict) -> list[str]:
         f2p_files, p2p_files = super().get_test_files(instance)
-        prefix = "../dev/"
-        _helper = lambda test_file: (
-            test_file[len(prefix) :] if test_file.startswith(prefix) else test_file
-        )
-        remove_prefix = lambda test_files: sorted(list(set(map(_helper, test_files))))
+
+        def remove_prefix(test_files):
+            return sorted({path.removeprefix("../dev/") for path in test_files})
+
         return remove_prefix(f2p_files), remove_prefix(p2p_files)
 
 
