@@ -953,7 +953,26 @@ RUN npm install
 CMD ["/bin/bash"]"""
 
     def log_parser(self, log: str) -> dict[str, str]:
-        return parse_log_qunit(log)
+        """Parse the smoke tests and final jquery-test-runner verdict."""
+        results = {}
+        in_unit_run = False
+        for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
+            line = line.strip()
+            if match := re.fullmatch(r"Bundlers tests (passed|failed) for: (.+)", line):
+                status, title = match.groups()
+                results[f"Bundlers: {title}"] = TestStatus[status.upper()].value
+            elif match := re.fullmatch(r"Node smoke tests passed for (.+)\.", line):
+                results[f"Node smoke: {match[1]}"] = TestStatus.PASSED.value
+            # Passing QUnit tests print only dots, so compare the suite across runs.
+            elif line.startswith("Starting test run "):
+                in_unit_run = True
+            elif in_unit_run and line == "All tests passed!":
+                results["test:unit"] = TestStatus.PASSED.value
+                break
+            elif in_unit_run and re.fullmatch(r"[1-9]\d* tests? failed\.", line):
+                results["test:unit"] = TestStatus.FAILED.value
+                break
+        return results
 
 
 @dataclass
