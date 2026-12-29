@@ -118,32 +118,17 @@ def generate_patch_fast(
     # Compute relative path for git-compatible diff header
     rel_path = os.path.relpath(candidate.file_path, repo)
 
-    # Strip trailing newlines for difflib (it adds its own line terminators)
-    original_stripped = [line.rstrip("\n") for line in original_lines]
-    modified_stripped = [line.rstrip("\n") for line in modified_lines]
-
-    # Generate unified diff with git-compatible headers
-    # Use lineterm='' to avoid difflib adding \n to header lines
-    # (we'll join all lines with \n ourselves)
-    diff_lines = list(
-        difflib.unified_diff(
-            original_stripped,
-            modified_stripped,
-            fromfile=f"a/{rel_path}",
-            tofile=f"b/{rel_path}",
-            lineterm="",
-        )
+    diff_lines = difflib.unified_diff(
+        original_lines,
+        modified_lines,
+        fromfile=f"a/{rel_path}",
+        tofile=f"b/{rel_path}",
     )
-
-    if not diff_lines:
-        return None
-
-    # Join with newlines
-    patch = "\n".join(diff_lines)
-    if not patch.endswith("\n"):
-        patch += "\n"
-
-    return patch
+    # difflib preserves unterminated lines, but Git needs an explicit marker.
+    return "".join(
+        line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n"
+        for line in diff_lines
+    )
 
 
 def apply_patches(repo: str, patch_files: list[str]) -> str | None:

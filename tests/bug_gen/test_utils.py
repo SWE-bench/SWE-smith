@@ -1,6 +1,7 @@
 import ast
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -69,10 +70,38 @@ class Bar:
             content = f.read()
         self.assertEqual(content, original_content)
 
+    def test_generate_patch_fast_preserves_final_newline(self):
+        path = Path(self.test_file)
+        bug = utils.BugRewrite(
+            rewrite="def foo():\n    return 42\n",
+            explanation="change return",
+            strategy="test",
+        )
+        for suffix in ("", "\n\nunchanged = True", "\n"):
+            with self.subTest(suffix=suffix):
+                source = f"def foo():\n    return 1{suffix}"
+                path.write_text(source)
+                entity = _build_entity(
+                    ast.parse(source).body[0], source, self.test_file
+                )
+
+                patch = utils.generate_patch_fast(entity, bug, self.test_dir)
+                self.assertIsNotNone(patch)
+                self.assertEqual(path.read_text(), source)
+                subprocess.run(
+                    ["git", "apply", "-"],
+                    cwd=self.test_dir,
+                    input=patch,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    path.read_bytes(), f"def foo():\n    return 42{suffix}".encode()
+                )
+
     def test_apply_patches(self):
         # Create a git repo and patch file
         repo = tempfile.mkdtemp()
-        subprocess = __import__("subprocess")
         subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL)
         test_file = os.path.join(repo, "a.py")
         with open(test_file, "w") as f:
@@ -134,7 +163,6 @@ class Bar:
 
     def test_get_patch(self):
         repo = tempfile.mkdtemp()
-        subprocess = __import__("subprocess")
         subprocess.run(["git", "init"], cwd=repo, check=True, stdout=subprocess.DEVNULL)
         test_file = os.path.join(repo, "b.py")
         with open(test_file, "w") as f:
