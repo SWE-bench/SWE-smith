@@ -195,6 +195,60 @@ def get_eval_tests_report(
     return results
 
 
+def _test_matches_files(test_name: str, file_paths: set[str]) -> bool:
+    return test_name in file_paths or any(
+        test_name.startswith((f"{path}::", f"{path}/")) for path in file_paths
+    )
+
+
+def _filter_p2p_tests_for_f2p_only(
+    rp,
+    inst: dict,
+    f2p_files: list[str],
+    p2p_files: list[str],
+    test_status_map: dict[str, str],
+) -> list[str]:
+    if not inst[PASS_TO_PASS]:
+        return []
+    if not f2p_files:
+        return list(inst[PASS_TO_PASS])
+
+    f2p_file_set = set(f2p_files)
+    if inst[FAIL_TO_PASS] and all(
+        _test_matches_files(test_name, f2p_file_set) for test_name in inst[FAIL_TO_PASS]
+    ):
+        return [
+            test_name
+            for test_name in inst[PASS_TO_PASS]
+            if _test_matches_files(test_name, f2p_file_set)
+        ]
+
+    empty_probe, _ = rp.get_test_files({**inst, FAIL_TO_PASS: [], PASS_TO_PASS: []})
+    per_test_resolution_works = not empty_probe or set(p2p_files) <= f2p_file_set
+
+    if not per_test_resolution_works:
+        return [
+            test_name
+            for test_name in inst[PASS_TO_PASS]
+            if test_name in test_status_map
+        ]
+
+    if not (set(p2p_files) & f2p_file_set):
+        return []
+
+    if empty_probe and set(p2p_files) <= f2p_file_set:
+        return list(inst[PASS_TO_PASS])
+
+    filtered: list[str] = []
+    for test_name in inst[PASS_TO_PASS]:
+        test_files, _ = rp.get_test_files(
+            {**inst, FAIL_TO_PASS: [test_name], PASS_TO_PASS: []}
+        )
+        if set(test_files) & f2p_file_set:
+            filtered.append(test_name)
+    return filtered
+
+
 def get_eval_report(
     prediction: dict,
     inst: dict,
@@ -218,19 +272,20 @@ def get_eval_report(
         return report_map
     test_status_map = rp.log_parser(test_output)
 
+    eval_inst = inst
     if f2p_only:
-        # Only examine f2p tests
-        f2p_files, _ = rp.get_test_files(inst)
-        filter_irrelevant_tests = lambda tests: (
-            [x for x in tests if any([x.startswith(y) for y in f2p_files])]
-            if len(f2p_files) > 0
-            else tests
-        )
-        inst[FAIL_TO_PASS] = filter_irrelevant_tests(inst[FAIL_TO_PASS])
-        inst[PASS_TO_PASS] = filter_irrelevant_tests(inst[PASS_TO_PASS])
+        # Never filter FAIL_TO_PASS; only filter PASS_TO_PASS to tests relevant to f2p_files
+        # (and avoid mutating the caller's instance dict in-place).
+        f2p_files, p2p_files = rp.get_test_files(inst)
+        eval_inst = {
+            **inst,
+            PASS_TO_PASS: _filter_p2p_tests_for_f2p_only(
+                rp, inst, f2p_files, p2p_files, test_status_map
+            ),
+        }
 
     # Get evaluation test report
-    report = get_eval_tests_report(test_status_map, inst)
+    report = get_eval_tests_report(test_status_map, eval_inst)
     if get_resolution_status(report) == ResolvedStatus.FULL.value:
         report_map["resolved"] = True
     report_map["tests_status"] = report
