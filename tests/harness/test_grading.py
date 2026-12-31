@@ -130,3 +130,295 @@ def test_eval_tests_report_passed_and_failed():
     assert grading.test_failed("c", sm)
     assert grading.test_failed("d", sm)
     assert grading.test_failed("e", sm)  # not in map
+
+
+def _write_test_log(path, body: str):
+    from swesmith.constants import TEST_OUTPUT_END, TEST_OUTPUT_START
+
+    path.write_text(f"+ : '{TEST_OUTPUT_START}'\n{body}\n+ : '{TEST_OUTPUT_END}'\n")
+    return path
+
+
+def test_get_eval_report_f2p_only_non_pytest_profile_and_no_mutation(
+    tmp_path, monkeypatch
+):
+    import copy
+
+    class _FakeGoProfile:
+        def __init__(self):
+            self._files = {
+                "TestBug": ["pkg/foo_test.go"],
+                "TestSameFile": ["pkg/foo_test.go"],
+                "TestOtherFile": ["pkg/other_test.go"],
+            }
+
+        def get_test_files(self, instance: dict):
+            f2p = sorted(
+                {f for t in instance["FAIL_TO_PASS"] for f in self._files.get(t, [])}
+            )
+            p2p = sorted(
+                {f for t in instance["PASS_TO_PASS"] for f in self._files.get(t, [])}
+            )
+            return f2p, p2p
+
+        def log_parser(self, log: str):
+            sm = {}
+            for line in log.splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in ("PASS", "FAIL"):
+                    sm[parts[1]] = (
+                        TestStatus.PASSED.value
+                        if parts[0] == "PASS"
+                        else TestStatus.FAILED.value
+                    )
+            return sm
+
+    monkeypatch.setattr(
+        grading.registry, "get_from_inst", lambda _inst: _FakeGoProfile()
+    )
+    pred = {
+        KEY_INSTANCE_ID: "org__repo.deadbeef.1",
+        KEY_PREDICTION: "diff --git a/x b/x",
+    }
+    inst = {
+        KEY_INSTANCE_ID: "org__repo.deadbeef.1",
+        "repo": "org__repo.deadbeef",
+        "FAIL_TO_PASS": ["TestBug"],
+        "PASS_TO_PASS": ["TestSameFile", "TestOtherFile"],
+    }
+    orig = copy.deepcopy(inst)
+
+    # Failing F2P test must fail grading (not get wiped to [] -> resolved=True).
+    fail_log = _write_test_log(
+        tmp_path / "fail.txt", "FAIL TestBug\nPASS TestSameFile\n"
+    )
+    rep_fail = grading.get_eval_report(pred, inst, fail_log, f2p_only=True)
+    assert rep_fail["resolved"] is False
+    assert rep_fail["tests_status"]["FAIL_TO_PASS"]["failure"] == ["TestBug"]
+    assert inst == orig
+
+    # Passing F2P + same-file P2P succeeds while unrun other-file P2P is filtered out.
+    pass_log = _write_test_log(
+        tmp_path / "pass.txt", "PASS TestBug\nPASS TestSameFile\n"
+    )
+    rep_pass = grading.get_eval_report(pred, inst, pass_log, f2p_only=True)
+    assert rep_pass["resolved"] is True
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["success"] == ["TestSameFile"]
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["failure"] == []
+    assert inst == orig
+
+    # Unrelated other-file P2P failing in the log must still be excluded when f2p_only=True.
+    other_fail_log = _write_test_log(
+        tmp_path / "other_fail.txt",
+        "PASS TestBug\nPASS TestSameFile\nFAIL TestOtherFile\n",
+    )
+    rep_other = grading.get_eval_report(pred, inst, other_fail_log, f2p_only=True)
+    assert rep_other["resolved"] is True
+    assert rep_other["tests_status"]["PASS_TO_PASS"]["success"] == ["TestSameFile"]
+    assert rep_other["tests_status"]["PASS_TO_PASS"]["failure"] == []
+    assert inst == orig
+
+    # Same-file P2P missing from test output (e.g., deleted/skipped test) fails grading.
+    missing_p2p_log = _write_test_log(tmp_path / "missing_p2p.txt", "PASS TestBug\n")
+    rep_missing = grading.get_eval_report(pred, inst, missing_p2p_log, f2p_only=True)
+    assert rep_missing["resolved"] is False
+    assert rep_missing["tests_status"]["PASS_TO_PASS"]["failure"] == ["TestSameFile"]
+
+    # Empty test output (compile/syntax failure) fails grading.
+    empty_log = _write_test_log(tmp_path / "empty.txt", "")
+    rep_empty = grading.get_eval_report(pred, inst, empty_log, f2p_only=True)
+    assert rep_empty["resolved"] is False
+    assert rep_empty["tests_status"]["FAIL_TO_PASS"]["failure"] == ["TestBug"]
+
+
+def test_get_eval_report_f2p_only_disjoint_p2p_fast_path(tmp_path, monkeypatch):
+    class _CountingGoProfile:
+        def __init__(self):
+            self.calls = 0
+
+        def get_test_files(self, instance: dict):
+            self.calls += 1
+            f2p = ["pkg/foo_test.go"] if instance["FAIL_TO_PASS"] else []
+            p2p = ["pkg/other_test.go"] if instance["PASS_TO_PASS"] else []
+            return f2p, p2p
+
+        def log_parser(self, log: str):
+            sm = {}
+            for line in log.splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in ("PASS", "FAIL"):
+                    sm[parts[1]] = (
+                        TestStatus.PASSED.value
+                        if parts[0] == "PASS"
+                        else TestStatus.FAILED.value
+                    )
+            return sm
+
+    profile = _CountingGoProfile()
+    monkeypatch.setattr(grading.registry, "get_from_inst", lambda _inst: profile)
+    pred = {
+        KEY_INSTANCE_ID: "org__repo.deadbeef.1",
+        KEY_PREDICTION: "diff --git a/x b/x",
+    }
+    inst = {
+        KEY_INSTANCE_ID: "org__repo.deadbeef.1",
+        "repo": "org__repo.deadbeef",
+        "FAIL_TO_PASS": ["TestBug"],
+        "PASS_TO_PASS": [f"TestOther{i}" for i in range(200)],
+    }
+    log_path = _write_test_log(
+        tmp_path / "disjoint.txt", "PASS TestBug\nFAIL TestOther0\n"
+    )
+    rep = grading.get_eval_report(pred, inst, log_path, f2p_only=True)
+    assert rep["resolved"] is True
+    assert rep["tests_status"]["PASS_TO_PASS"] == {"success": [], "failure": []}
+    # Only 1 initial get_test_files(inst) + 1 empty probe; 0 per-test calls over the 200 P2P tests.
+    assert profile.calls == 2
+
+
+def test_get_eval_report_f2p_only_pytest_and_mido_prefix_profiles(
+    tmp_path, monkeypatch
+):
+    from swesmith.profiles.python import MidoA0158ff9, PythonProfile
+
+    pred = {
+        KEY_INSTANCE_ID: "mido__mido.a0158ff9.1",
+        KEY_PREDICTION: "diff --git a/x b/x",
+    }
+
+    # MidoA0158ff9 strips "../dev/" in get_test_files, so test names do not start with f2p_files.
+    mido = MidoA0158ff9()
+    monkeypatch.setattr(grading.registry, "get_from_inst", lambda _inst: mido)
+    mido_inst = {
+        KEY_INSTANCE_ID: "mido__mido.a0158ff9.1",
+        "repo": mido.repo_name,
+        "FAIL_TO_PASS": ["../dev/tests/test_ports.py::test_bug"],
+        "PASS_TO_PASS": [
+            "../dev/tests/test_ports.py::test_ok",
+            "../dev/tests/test_other.py::test_other",
+        ],
+    }
+    mido_log = _write_test_log(
+        tmp_path / "mido.txt",
+        "../dev/tests/test_ports.py::test_bug FAILED\n"
+        "../dev/tests/test_ports.py::test_ok PASSED\n",
+    )
+    rep_mido = grading.get_eval_report(pred, mido_inst, mido_log, f2p_only=True)
+    assert rep_mido["resolved"] is False
+    assert rep_mido["tests_status"]["FAIL_TO_PASS"]["failure"] == [
+        "../dev/tests/test_ports.py::test_bug"
+    ]
+    assert rep_mido["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "../dev/tests/test_ports.py::test_ok"
+    ]
+
+    # Unrelated Mido P2P failing in the log must be excluded under f2p_only=True.
+    mido_other_fail_log = _write_test_log(
+        tmp_path / "mido_other_fail.txt",
+        "../dev/tests/test_ports.py::test_bug PASSED\n"
+        "../dev/tests/test_ports.py::test_ok PASSED\n"
+        "../dev/tests/test_other.py::test_other FAILED\n",
+    )
+    rep_mido_pass = grading.get_eval_report(
+        pred, mido_inst, mido_other_fail_log, f2p_only=True
+    )
+    assert rep_mido_pass["resolved"] is True
+    assert rep_mido_pass["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "../dev/tests/test_ports.py::test_ok"
+    ]
+    assert rep_mido_pass["tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+    # Standard pytest profile must not collide on path prefixes (test_a.py vs test_a.py_extra.py).
+    class _SimplePyProfile(PythonProfile):
+        owner: str = "org"
+        repo: str = "repo"
+        commit: str = "deadbeef"
+
+    monkeypatch.setattr(
+        grading.registry, "get_from_inst", lambda _inst: _SimplePyProfile()
+    )
+    py_inst = {
+        KEY_INSTANCE_ID: "org__repo.deadbeef.1",
+        "repo": "org__repo.deadbeef",
+        "FAIL_TO_PASS": ["tests/test_a.py::test_bug"],
+        "PASS_TO_PASS": [
+            "tests/test_a.py::test_ok",
+            "tests/test_a.py_extra.py::test_unrelated",
+        ],
+    }
+    py_log = _write_test_log(
+        tmp_path / "py.txt",
+        "tests/test_a.py::test_bug PASSED\n"
+        "tests/test_a.py::test_ok PASSED\n"
+        "tests/test_a.py_extra.py::test_unrelated FAILED\n",
+    )
+    rep_py = grading.get_eval_report(pred, py_inst, py_log, f2p_only=True)
+    assert rep_py["resolved"] is True
+    assert rep_py["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/test_a.py::test_ok"
+    ]
+    assert rep_py["tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_get_eval_report_f2p_only_vitest_file_prefixed_p2p(tmp_path, monkeypatch):
+    from swesmith.profiles.javascript import parse_log_vitest
+
+    class _FakeVitestProfile:
+        def get_test_files(self, instance: dict):
+            exts = (".test.js", ".spec.js", ".test.ts", ".spec.ts")
+            f2p = [t for t in instance["FAIL_TO_PASS"] if t.endswith(exts)]
+            p2p = [t for t in instance["PASS_TO_PASS"] if t.endswith(exts)]
+            return f2p, p2p
+
+        def log_parser(self, log: str):
+            return parse_log_vitest(log)
+
+    monkeypatch.setattr(
+        grading.registry, "get_from_inst", lambda _inst: _FakeVitestProfile()
+    )
+    pred = {
+        KEY_INSTANCE_ID: "sveltejs__svelte.6c9717a9.1",
+        KEY_PREDICTION: "diff --git a/x b/x",
+    }
+    inst = {
+        KEY_INSTANCE_ID: "sveltejs__svelte.6c9717a9.1",
+        "repo": "sveltejs__svelte.6c9717a9",
+        "FAIL_TO_PASS": ["tests/a.test.js"],
+        "PASS_TO_PASS": [
+            "tests/a.test.js > suite > stable",
+            "tests/a.test.js ❯ suite ❯ stable_v2",
+            "tests/a.test.js_extra.js > suite > unrelated",
+            "tests/b.test.js > suite > other",
+        ],
+    }
+
+    # Missing same-file Vitest P2P subtest must fail grading, not be discarded.
+    missing_log = _write_test_log(
+        tmp_path / "vitest_missing.txt",
+        "✓ tests/a.test.js (2 tests)\n✓ tests/a.test.js ❯ suite ❯ stable_v2\n",
+    )
+    rep_missing = grading.get_eval_report(pred, inst, missing_log, f2p_only=True)
+    assert rep_missing["resolved"] is False
+    assert rep_missing["tests_status"]["PASS_TO_PASS"]["failure"] == [
+        "tests/a.test.js > suite > stable"
+    ]
+    assert rep_missing["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/a.test.js ❯ suite ❯ stable_v2"
+    ]
+
+    # Passing same-file Vitest P2P cases resolve cleanly while sibling/other files stay excluded.
+    pass_log = _write_test_log(
+        tmp_path / "vitest_pass.txt",
+        "✓ tests/a.test.js (2 tests)\n"
+        "✓ tests/a.test.js > suite > stable\n"
+        "✓ tests/a.test.js ❯ suite ❯ stable_v2\n"
+        "✗ tests/a.test.js_extra.js > suite > unrelated\n"
+        "✗ tests/b.test.js > suite > other\n",
+    )
+    rep_pass = grading.get_eval_report(pred, inst, pass_log, f2p_only=True)
+    assert rep_pass["resolved"] is True
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/a.test.js > suite > stable",
+        "tests/a.test.js ❯ suite ❯ stable_v2",
+    ]
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["failure"] == []
