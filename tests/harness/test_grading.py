@@ -358,3 +358,67 @@ def test_get_eval_report_f2p_only_pytest_and_mido_prefix_profiles(
         "tests/test_a.py::test_ok"
     ]
     assert rep_py["tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_get_eval_report_f2p_only_vitest_file_prefixed_p2p(tmp_path, monkeypatch):
+    from swesmith.profiles.javascript import parse_log_vitest
+
+    class _FakeVitestProfile:
+        def get_test_files(self, instance: dict):
+            exts = (".test.js", ".spec.js", ".test.ts", ".spec.ts")
+            f2p = [t for t in instance["FAIL_TO_PASS"] if t.endswith(exts)]
+            p2p = [t for t in instance["PASS_TO_PASS"] if t.endswith(exts)]
+            return f2p, p2p
+
+        def log_parser(self, log: str):
+            return parse_log_vitest(log)
+
+    monkeypatch.setattr(
+        grading.registry, "get_from_inst", lambda _inst: _FakeVitestProfile()
+    )
+    pred = {
+        KEY_INSTANCE_ID: "sveltejs__svelte.6c9717a9.1",
+        KEY_PREDICTION: "diff --git a/x b/x",
+    }
+    inst = {
+        KEY_INSTANCE_ID: "sveltejs__svelte.6c9717a9.1",
+        "repo": "sveltejs__svelte.6c9717a9",
+        "FAIL_TO_PASS": ["tests/a.test.js"],
+        "PASS_TO_PASS": [
+            "tests/a.test.js > suite > stable",
+            "tests/a.test.js ❯ suite ❯ stable_v2",
+            "tests/a.test.js_extra.js > suite > unrelated",
+            "tests/b.test.js > suite > other",
+        ],
+    }
+
+    # Missing same-file Vitest P2P subtest must fail grading, not be discarded.
+    missing_log = _write_test_log(
+        tmp_path / "vitest_missing.txt",
+        "✓ tests/a.test.js (2 tests)\n✓ tests/a.test.js ❯ suite ❯ stable_v2\n",
+    )
+    rep_missing = grading.get_eval_report(pred, inst, missing_log, f2p_only=True)
+    assert rep_missing["resolved"] is False
+    assert rep_missing["tests_status"]["PASS_TO_PASS"]["failure"] == [
+        "tests/a.test.js > suite > stable"
+    ]
+    assert rep_missing["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/a.test.js ❯ suite ❯ stable_v2"
+    ]
+
+    # Passing same-file Vitest P2P cases resolve cleanly while sibling/other files stay excluded.
+    pass_log = _write_test_log(
+        tmp_path / "vitest_pass.txt",
+        "✓ tests/a.test.js (2 tests)\n"
+        "✓ tests/a.test.js > suite > stable\n"
+        "✓ tests/a.test.js ❯ suite ❯ stable_v2\n"
+        "✗ tests/a.test.js_extra.js > suite > unrelated\n"
+        "✗ tests/b.test.js > suite > other\n",
+    )
+    rep_pass = grading.get_eval_report(pred, inst, pass_log, f2p_only=True)
+    assert rep_pass["resolved"] is True
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/a.test.js > suite > stable",
+        "tests/a.test.js ❯ suite ❯ stable_v2",
+    ]
+    assert rep_pass["tests_status"]["PASS_TO_PASS"]["failure"] == []

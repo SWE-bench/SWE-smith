@@ -197,7 +197,8 @@ def get_eval_tests_report(
 
 def _test_matches_files(test_name: str, file_paths: set[str]) -> bool:
     return test_name in file_paths or any(
-        test_name.startswith((f"{path}::", f"{path}/")) for path in file_paths
+        test_name.startswith((f"{path}::", f"{path}/", f"{path} > ", f"{path} ❯ "))
+        for path in file_paths
     )
 
 
@@ -233,14 +234,24 @@ def _filter_p2p_tests_for_f2p_only(
             if test_name in test_status_map
         ]
 
+    direct_matches = {
+        test_name
+        for test_name in inst[PASS_TO_PASS]
+        if _test_matches_files(test_name, f2p_file_set)
+    }
     if not (set(p2p_files) & f2p_file_set):
-        return []
+        return [
+            test_name for test_name in inst[PASS_TO_PASS] if test_name in direct_matches
+        ]
 
     if empty_probe and set(p2p_files) <= f2p_file_set:
         return list(inst[PASS_TO_PASS])
 
     filtered: list[str] = []
     for test_name in inst[PASS_TO_PASS]:
+        if test_name in direct_matches:
+            filtered.append(test_name)
+            continue
         test_files, _ = rp.get_test_files(
             {**inst, FAIL_TO_PASS: [test_name], PASS_TO_PASS: []}
         )
